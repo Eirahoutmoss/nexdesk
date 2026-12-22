@@ -45,8 +45,9 @@ jobs:
           if (-not $env:NEXDESK_UPDATE_KEY) {
             throw 'NEXDESK_UPDATE_KEY secret tanimli degil. Repo > Settings > Secrets and variables > Actions > New repository secret: ad NEXDESK_UPDATE_KEY, deger update.key dosyasinin icerigi.'
           }
-          # Anahtari temizle (bastaki/sondaki bosluk, yeni satir, olasi BOM).
-          $k = $env:NEXDESK_UPDATE_KEY.Trim().TrimStart([char]0xFEFF)
+          # Anahtardan base64-disi her karakteri cikar (bosluk, yeni satir, BOM,
+          # yapistirmaya karismis her sey). Gercek tohum yalnizca [A-Za-z0-9+/=].
+          $k = ($env:NEXDESK_UPDATE_KEY -replace '[^A-Za-z0-9+/=]', '')
           # Tani: anahtari ASLA yazdirma; yalnizca cozumlenen bayt sayisini goster.
           try {
             $bytes = [Convert]::FromBase64String($k)
