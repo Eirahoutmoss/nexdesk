@@ -45,8 +45,20 @@ jobs:
           if (-not $env:NEXDESK_UPDATE_KEY) {
             throw 'NEXDESK_UPDATE_KEY secret tanimli degil. Repo > Settings > Secrets and variables > Actions > New repository secret: ad NEXDESK_UPDATE_KEY, deger update.key dosyasinin icerigi.'
           }
+          # Anahtari temizle (bastaki/sondaki bosluk, yeni satir, olasi BOM).
+          $k = $env:NEXDESK_UPDATE_KEY.Trim().TrimStart([char]0xFEFF)
+          # Tani: anahtari ASLA yazdirma; yalnizca cozumlenen bayt sayisini goster.
+          try {
+            $bytes = [Convert]::FromBase64String($k)
+            Write-Host "Anahtar: base64 uzunlugu=$($k.Length), cozumlenen bayt=$($bytes.Length) (beklenen 32)"
+            if ($bytes.Length -ne 32) {
+              throw "Secret icerigi gecersiz: cozumlenen $($bytes.Length) bayt, 32 olmaliydi. NEXDESK_UPDATE_KEY degeri update.key dosyasinin TAM icerigi (base64 tohum) olmali."
+            }
+          } catch [System.FormatException] {
+            throw "Secret gecerli base64 degil. update.key dosyasinin icerigini bozmadan (fazladan satir/bosluk olmadan) yapistirin."
+          }
           New-Item -ItemType Directory -Force -Path _key | Out-Null
-          Set-Content -Path _key/update.key -Value $env:NEXDESK_UPDATE_KEY -NoNewline
+          [System.IO.File]::WriteAllText("$PWD/_key/update.key", $k, (New-Object System.Text.UTF8Encoding $false))
 
       - name: Imzala (.sig uret)
         shell: pwsh
