@@ -105,18 +105,24 @@ func handleB1Control(peer *webrtcpeer.Peer, raw string) bool {
 	case strings.HasPrefix(raw, "REGDEV_OK:"):
 		// Operator side: target approved; save the device for direct reconnect.
 		if state.mode != 1 {
+			regdevReqAt.Store(0)
 			id, pass, _ := strings.Cut(strings.TrimPrefix(raw, "REGDEV_OK:"), "|")
 			id = strings.TrimSpace(id)
 			if id != "" {
-				upsertTechDevice(id, pass)
-				populateTechDevCombo()
-				setStatus("● Cihaz kaydedildi: " + id + " — artık Destek Ver'de listeden seçip onay sormadan bağlanabilirsiniz.")
-				auditLog("Kalıcı cihaz kaydedildi: " + id)
+				if upsertTechDevice(id, pass) {
+					populateTechDevCombo()
+					setStatus("● Cihaz kaydedildi: " + id + " — artık Destek Ver'de listeden seçip onay sormadan bağlanabilirsiniz.")
+					auditLog("Kalıcı cihaz kaydedildi: " + id)
+				} else {
+					setStatus("● Cihaz onaylandı ama diske kaydedilemedi (yapılandırma klasörüne yazılamadı).")
+					auditLog("Kalıcı cihaz diske yazılamadı: " + id)
+				}
 			}
 		}
 		return true
 	case raw == "REGDEV_NO":
 		if state.mode != 1 {
+			regdevReqAt.Store(0)
 			setStatus("● Karşı taraf kalıcı erişimi reddetti.")
 		}
 		return true
@@ -384,14 +390,14 @@ func adaptParams(quality, maxHeight int) (int, int) {
 		return h
 	}
 	lv := adaptLevel.Load()
-	if relayPath.Load() && lv < 1 {
-		lv = 1 // relayed via TURN: start at 720p / lower quality
-	}
+	// A TURN relay no longer forces a lower start: a relayed link is often
+	// perfectly fine, and the warm-up + congestion controller below steps the
+	// quality down only when the link actually can't keep up.
 	switch lv {
 	case 1:
-		return min(quality, 70), capH(maxHeight, 720)
+		return min(quality, 75), capH(maxHeight, 720)
 	case 2:
-		return min(quality, 55), capH(maxHeight, 480)
+		return min(quality, 65), capH(maxHeight, 480)
 	case 3:
 		return min(quality, 45), capH(maxHeight, 480)
 	}
@@ -627,15 +633,30 @@ func sendCtlRetry(peer *webrtcpeer.Peer, msg string) {
 // unchanged screen legitimately sends nothing — so it degraded quality on
 // idle screens. Here we measure what actually matters: how often the capture
 // tick finds the screen channel still busy with the previous frame.
+// streamWarmup is a grace period at the start of a stream during which the
+// congestion controller will not step quality DOWN: the first (large) keyframe
+// and SCTP slow-start keep the channel busy for a few seconds and must not be
+// mistaken for real congestion — that was the main cause of a poor picture
+// right after connecting.
+const streamWarmup = 8 * time.Second
+
+// regdevReqAt holds the unix-nano time of the last pending "save this device"
+// request (0 when none), used to warn the operator if the target never answers.
+var regdevReqAt atomic.Int64
+
 type congestion struct {
 	ticks, busy int
 	calm, hot   int
 	since       time.Time
+	start       time.Time
 }
 
 func (c *congestion) tick(peer *webrtcpeer.Peer, busy bool) {
 	if c.since.IsZero() {
 		c.since = time.Now()
+	}
+	if c.start.IsZero() {
+		c.start = time.Now()
 	}
 	c.ticks++
 	if busy {
@@ -649,6 +670,12 @@ func (c *congestion) tick(peer *webrtcpeer.Peer, busy bool) {
 	lv := adaptLevel.Load()
 	switch {
 	case ratio > 0.6 && lv < 2: // max level 2: keep colour; grey helped little
+		if time.Since(c.start) < streamWarmup {
+			// Warm-up: the first keyframe burst / SCTP slow-start is not
+			// congestion. Don't drop quality during the opening seconds.
+			c.hot = 0
+			return
+		}
 		// Step down only after two congested windows in a row (~4 s): a
 		// single burst (a keyframe, a scrolled page) used to flip the
 		// resolution back and forth, each flip a visible full refresh.

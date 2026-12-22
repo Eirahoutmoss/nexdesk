@@ -36,7 +36,16 @@ func requestSaveRemoteDevice() {
 		setStatus("● İstek gönderilemedi — kontrol kanalı hazır değil.")
 		return
 	}
-	setStatus("● Karşı taraftan kalıcı erişim izni isteniyor — onayı bekleyin...")
+	setStatus("● Karşı bilgisayarda onay penceresi çıkacak; oradan 'Evet' denmeli. Onay bekleniyor...")
+	reqAt := time.Now().UnixNano()
+	regdevReqAt.Store(reqAt)
+	go func() {
+		defer logCrash("regdev-timeout")
+		time.Sleep(25 * time.Second)
+		if regdevReqAt.CompareAndSwap(reqAt, 0) {
+			setStatus("● Kalıcı kayıt yanıtı gelmedi (25 sn). Karşı bilgisayarda onay penceresi çıktı mı, 'Evet' denildi mi kontrol edin.")
+		}
+	}()
 }
 
 // handleRegDevRequest runs on the target side when a REGDEV_REQ arrives. It

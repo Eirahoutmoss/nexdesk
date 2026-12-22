@@ -40,31 +40,33 @@ func loadTechDevices() {
 	}
 }
 
-func saveTechDevices() {
+func saveTechDevices() error {
 	p := techDevPath()
 	if p == "" {
-		return
+		return os.ErrNotExist
 	}
-	if b, err := json.Marshal(techDevices); err == nil {
-		_ = writeFileAtomic(p, b, 0600)
+	b, err := json.Marshal(techDevices)
+	if err != nil {
+		return err
 	}
+	return writeFileAtomic(p, b, 0600)
 }
 
-// upsertTechDevice remembers a device after a successful connect.
-func upsertTechDevice(id, pass string) {
+// upsertTechDevice remembers a device after a successful connect. It reports
+// whether the list was persisted to disk (so callers don't claim a false save).
+func upsertTechDevice(id, pass string) bool {
 	id = strings.TrimSpace(id)
 	if id == "" {
-		return
+		return false
 	}
 	for i := range techDevices {
 		if strings.EqualFold(techDevices[i].ID, id) {
 			techDevices[i].Pass = pass
-			saveTechDevices()
-			return
+			return saveTechDevices() == nil
 		}
 	}
 	techDevices = append(techDevices, techDev{Name: id, ID: id, Pass: pass})
-	saveTechDevices()
+	return saveTechDevices() == nil
 }
 
 // populateTechDevCombo fills the "Kayıtlı Cihaz" dropdown on the Destek Ver page.
