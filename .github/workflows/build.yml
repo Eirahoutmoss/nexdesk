@@ -1,0 +1,29 @@
+name: Build
+
+# Her push'ta NexDesk.exe'yi GitHub'ın Windows runner'ında derler ve indirilebilir
+# bir "artifact" olarak sunar — lokalde derlemeye gerek kalmaz.
+on:
+  push:
+    branches: ['**']
+    paths-ignore: ['**.md', 'docs/**', 'android/**']
+  workflow_dispatch:
+
+jobs:
+  windows-exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: true
+      - name: NexDesk.exe derle
+        shell: pwsh
+        run: ./build.ps1
+      - name: Exe'yi yükle (artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: NexDesk-exe
+          path: dist/NexDesk.exe
+          if-no-files-found: error
+          retention-days: 30

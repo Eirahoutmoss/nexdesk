@@ -1,0 +1,75 @@
+name: Release
+
+# Manuel tetiklenir (Actions sekmesi > Release > Run workflow) ya da v* etiketi
+# push'lanınca. NexDesk.exe'yi derler, imzalar ve dosyaları GitHub Release'e
+# koyar; böylece uygulama-içi güncelleme (Hakkında > Güncelleme) bunları bulur.
+# TEK SEFERLİK KURULUM: Repo > Settings > Secrets and variables > Actions >
+# New repository secret -> ad: NEXDESK_UPDATE_KEY, değer: update.key içeriği.
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: true
+
+      - name: Sürümü oku (branding.go)
+        id: ver
+        shell: pwsh
+        run: |
+          $m = Select-String -Path 'cmd/remotesupport/branding.go' -Pattern 'const appVersion = "([^"]+)"'
+          if (-not $m) { throw 'appVersion bulunamadi (branding.go).' }
+          $v = $m.Matches[0].Groups[1].Value
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Surum: $v"
+
+      - name: NexDesk.exe derle
+        shell: pwsh
+        run: ./build.ps1
+
+      - name: Imzalama anahtarini yaz
+        shell: pwsh
+        env:
+          NEXDESK_UPDATE_KEY: ${{ secrets.NEXDESK_UPDATE_KEY }}
+        run: |
+          if (-not $env:NEXDESK_UPDATE_KEY) {
+            throw 'NEXDESK_UPDATE_KEY secret tanimli degil. Repo > Settings > Secrets and variables > Actions > New repository secret: ad NEXDESK_UPDATE_KEY, deger update.key dosyasinin icerigi.'
+          }
+          New-Item -ItemType Directory -Force -Path _key | Out-Null
+          Set-Content -Path _key/update.key -Value $env:NEXDESK_UPDATE_KEY -NoNewline
+
+      - name: Imzala (.sig uret)
+        shell: pwsh
+        run: go run ./cmd/nd-sign sign -key _key/update.key -version ${{ steps.ver.outputs.version }} dist/NexDesk.exe
+
+      - name: Signaling sunucusu (linux/amd64)
+        shell: pwsh
+        run: |
+          $env:CGO_ENABLED='0'; $env:GOOS='linux'; $env:GOARCH='amd64'
+          go build -trimpath -ldflags='-s -w' -o sunucu/nexdesk-signaling ./cmd/signaling
+
+      - name: GitHub surumu olustur
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v${{ steps.ver.outputs.version }}" `
+            dist/NexDesk.exe dist/NexDesk.exe.sig sunucu/nexdesk-signaling `
+            --repo ${{ github.repository }} `
+            --title "NexDesk ${{ steps.ver.outputs.version }}" `
+            --generate-notes
+
+      - name: Anahtari temizle
+        if: always()
+        shell: pwsh
+        run: Remove-Item -Recurse -Force _key -ErrorAction SilentlyContinue
