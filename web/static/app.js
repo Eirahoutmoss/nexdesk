@@ -625,6 +625,10 @@ function vkOf(code) {
   return 0;
 }
 const held = new Map();
+// Konsol modu: açıkken fiziksel yazdırılabilir tuşlar da VK/scancode olarak
+// gider (iLO/IPMI KVM konsolları, oyunlar bunu ister). Kapalıyken yazılabilir
+// karakterler düzen-bağımsız Unicode "text" olarak gider.
+let vkMode = false;
 function sessionActive() { return !$('#session').classList.contains('hidden') && !$('#dlg').open; }
 const VIA_INPUT = ['Backspace', 'Enter', 'Unidentified', 'Process', 'Dead'];
 // keyDown: printable characters arrive as text (from the focused hidden
@@ -635,6 +639,7 @@ function keyDown(e, fromKbd) {
   const mods = e.ctrlKey || e.metaKey || e.altKey;
   const altGr = e.getModifierState && e.getModifierState('AltGraph');
   if (e.key && e.key.length === 1 && (altGr || !mods)) {
+    if (vkMode) { const v = vkOf(e.code); if (v) { e.preventDefault(); input({ t: 'keydown', k: v }); input({ t: 'keyup', k: v }); } return; }
     if (fromKbd) return; // the input event delivers it (IME/composition safe)
     e.preventDefault(); text(e.key); return;
   }
@@ -678,27 +683,71 @@ kbd.addEventListener('keyup', keyUp);
 // text arrives through it — this also covers dead keys and IMEs.
 const finePointer = window.matchMedia('(pointer: fine)').matches;
 function focusKbd() {
+  if (vkMode) return;
   if (!finePointer || !sessionActive() || document.activeElement === kbd) return;
   kbd.value = SENT; kbdOld = SENT;
   kbd.focus({ preventScroll: true });
 }
 
 // ------------------------------------------------------------------ toolbar
-const KEYS = [
-  ['▲ Kaydır', () => mouse('wheel', S.lastPt, 0, 240)], ['▼ Kaydır', () => mouse('wheel', S.lastPt, 0, -240)],
-  ['Esc', () => tap(27)], ['Tab', () => tap(9)], ['Win', () => tap(91)], ['Enter', () => tap(13)], ['Sil', () => tap(46)],
-  ['←', () => tap(37)], ['↑', () => tap(38)], ['→', () => tap(39)], ['↓', () => tap(40)],
-  ['Ctrl+C', () => combo([17, 67])], ['Ctrl+V', () => combo([17, 86])], ['Ctrl+Z', () => combo([17, 90])],
-  ['Ctrl+A', () => combo([17, 65])], ['Alt+Tab', () => combo([18, 9])], ['F5', () => tap(116)],
-  ['Ctrl+Alt+Del', () => combo([17, 18, 46])],
+// On-screen keyboard. Every key is sent as a Windows VIRTUAL-KEY keydown/keyup
+// (not Unicode text), so the agent injects a real hardware SCANCODE — which is
+// what nested browser KVM consoles (HP iLO / IPMI), games and other
+// scancode-level apps require. Unicode-injected text never reaches them.
+const kbMods = { 16: false, 17: false, 18: false, 91: false }; // Shift Ctrl Alt Win (sticky)
+function sendVK(vk) {
+  const act = [16, 17, 18, 91].filter((m) => kbMods[m]);
+  act.forEach((m) => input({ t: 'keydown', k: m }));
+  input({ t: 'keydown', k: vk });
+  input({ t: 'keyup', k: vk });
+  [...act].reverse().forEach((m) => input({ t: 'keyup', k: m }));
+}
+function toggleMod(vk, btn) { kbMods[vk] = !kbMods[vk]; btn.classList.toggle('on', kbMods[vk]); }
+const C = (c) => c.charCodeAt(0);
+const mk = (l, vk, extra) => Object.assign({ l, vk }, extra);
+const KBROWS = [
+  [mk('Ctrl+Alt+Del', () => combo([17, 18, 46])), mk('Alt+Tab', () => combo([18, 9])),
+   mk('Ctrl+C', () => combo([17, 67])), mk('Ctrl+V', () => combo([17, 86])),
+   mk('PrtSc', 44), mk('Ins', 45), mk('Del', 46)],
+  [mk('Esc', 27), mk('F1', 112), mk('F2', 113), mk('F3', 114), mk('F4', 115), mk('F5', 116), mk('F6', 117),
+   mk('F7', 118), mk('F8', 119), mk('F9', 120), mk('F10', 121), mk('F11', 122), mk('F12', 123)],
+  [mk('`', 192), mk('1', C('1')), mk('2', C('2')), mk('3', C('3')), mk('4', C('4')), mk('5', C('5')),
+   mk('6', C('6')), mk('7', C('7')), mk('8', C('8')), mk('9', C('9')), mk('0', C('0')), mk('-', 189), mk('=', 187),
+   mk('⌫', 8, { w: 'w2' })],
+  [mk('Tab', 9, { w: 'w2' }), mk('q', C('Q')), mk('w', C('W')), mk('e', C('E')), mk('r', C('R')), mk('t', C('T')),
+   mk('y', C('Y')), mk('u', C('U')), mk('i', C('I')), mk('o', C('O')), mk('p', C('P')), mk('[', 219), mk(']', 221), mk('\\', 220)],
+  [mk('Caps', 20), mk('a', C('A')), mk('s', C('S')), mk('d', C('D')), mk('f', C('F')), mk('g', C('G')),
+   mk('h', C('H')), mk('j', C('J')), mk('k', C('K')), mk('l', C('L')), mk(';', 186), mk("'", 222), mk('Enter', 13, { w: 'w2' })],
+  [mk('Shift', 16, { m: true, w: 'w2' }), mk('z', C('Z')), mk('x', C('X')), mk('c', C('C')), mk('v', C('V')),
+   mk('b', C('B')), mk('n', C('N')), mk('m', C('M')), mk(',', 188), mk('.', 190), mk('/', 191), mk('↑', 38)],
+  [mk('Ctrl', 17, { m: true }), mk('Win', 91, { m: true }), mk('Alt', 18, { m: true }),
+   mk('Boşluk', 32, { w: 'space' }), mk('Alt', 18, { m: true }), mk('Ctrl', 17, { m: true }),
+   mk('←', 37), mk('↓', 40), mk('→', 39), mk('Home', 36), mk('End', 35), mk('PgU', 33), mk('PgD', 34)],
 ];
 function buildKeybar() {
   const kb = $('#keybar');
-  for (const [label, fn] of KEYS) {
-    const b = document.createElement('button');
-    b.textContent = label; b.onclick = fn;
-    kb.appendChild(b);
+  kb.classList.add('kbfull');
+  kb.innerHTML = '';
+  for (const row of KBROWS) {
+    const r = document.createElement('div');
+    r.className = 'krow';
+    for (const k of row) {
+      const b = document.createElement('button');
+      b.textContent = k.l;
+      if (k.w) b.classList.add(k.w);
+      if (k.m) { b.classList.add('mod'); if (kbMods[k.vk]) b.classList.add('on'); b.onclick = () => toggleMod(k.vk, b); }
+      else if (typeof k.vk === 'function') b.onclick = k.vk;
+      else b.onclick = () => sendVK(k.vk);
+      r.appendChild(b);
+    }
+    kb.appendChild(r);
   }
+}
+function setVkMode(on) {
+  vkMode = on;
+  const b = $('#tVk'); if (b) b.classList.toggle('on', on);
+  status(on ? 'Konsol modu açık: tuşlar scancode olarak gidiyor (iLO/IPMI/oyun).' : 'Konsol modu kapalı: normal metin.');
+  if (on) kbd.blur(); else focusKbd();
 }
 
 let chatOpen = false;
@@ -831,6 +880,7 @@ function init() {
   // Closing the tab or app ends the session on purpose too.
   addEventListener('pagehide', () => { if (!S.stopped) sendCtl('BYE'); });
   $('#tKeys').onclick = () => { show($('#keybar'), $('#keybar').classList.contains('hidden')); setTimeout(resizeView, 0); };
+  $('#tVk').onclick = () => setVkMode(!vkMode);
   $('#tKbd').onclick = () => {
     if (document.activeElement === kbd) { kbd.blur(); return; }
     kbd.value = SENT; kbdOld = SENT; kbd.focus(); kbd.setSelectionRange(SENT.length, SENT.length);
