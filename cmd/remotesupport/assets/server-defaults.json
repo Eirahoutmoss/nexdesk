@@ -1,1 +1,1 @@
-{"signaling_url": "", "turn_url": "", "turn_user": "", "turn_pass": ""}
+{"signaling_url": "wss://140-238-143-54.sslip.io/v1/ws", "turn_url": "", "turn_user": "", "turn_pass": ""}
